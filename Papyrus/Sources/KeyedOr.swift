@@ -2,13 +2,13 @@ import Foundation
 
 /// A body type recognised by one top-level key of the response object, e.g. a challenge
 /// (`{"signatureRequired": {…}}`) that comes instead of the final result.
-public protocol KeyedResponse: Decodable {
+public protocol KeyedResponse: RuleDecodable {
     static var responseKey: String { get }
 }
 
 /// A 2xx body that is either the object under `Keyed.responseKey` or the final `Value`.
 /// An optional `Value` is nil for an empty body.
-public enum KeyedOr<Keyed: KeyedResponse, Value: Decodable>: ResponseDecodable {
+public enum KeyedOr<Keyed: KeyedResponse, Value: RuleDecodable>: ResponseDecodable {
     case keyed(Keyed)
     case value(Value)
 

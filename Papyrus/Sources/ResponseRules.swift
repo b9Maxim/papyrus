@@ -14,6 +14,13 @@ extension PapyrusError: HTTPStatusError {
 
 // MARK: Rules
 
+#if compiler(>=6.2)
+/// A body a rule decodes. Its metatype is sendable, since rule closures capture it.
+public typealias RuleDecodable = Decodable & SendableMetatype
+#else
+public typealias RuleDecodable = Decodable
+#endif
+
 /// What a rule sees of a response. A status that arrived as an error has no body and no headers.
 public struct ResponseContext {
     public let statusCode: Int
@@ -60,7 +67,7 @@ extension ResponseRule {
         Self(matches: matches, make: { _ in value() }, statusOnly: statusOnly)
     }
 
-    static func decoded<B: Decodable>(
+    static func decoded<B: RuleDecodable>(
         _ matches: @escaping @Sendable (ResponseContext) -> Bool,
         _ map: @escaping @Sendable (B) throws -> Output
     ) -> Self {
@@ -77,7 +84,7 @@ public extension ResponseRule {
     }
 
     /// `code` with a body decoded as `B`, then mapped.
-    static func on<B: Decodable>(_ code: Int, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+    static func on<B: RuleDecodable>(_ code: Int, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
         .decoded({ $0.statusCode == code }, map)
     }
 
@@ -87,7 +94,7 @@ public extension ResponseRule {
     }
 
     /// Any of `codes` with a body decoded as `B`, then mapped.
-    static func on<B: Decodable>(_ codes: [Int], _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+    static func on<B: RuleDecodable>(_ codes: [Int], _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
         .decoded({ codes.contains($0.statusCode) }, map)
     }
 
@@ -97,7 +104,7 @@ public extension ResponseRule {
     }
 
     /// A code in `codes` with a body decoded as `B`, then mapped.
-    static func on<B: Decodable>(_ codes: Range<Int>, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+    static func on<B: RuleDecodable>(_ codes: Range<Int>, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
         .decoded({ codes.contains($0.statusCode) }, map)
     }
 
@@ -107,7 +114,7 @@ public extension ResponseRule {
     }
 
     /// A code in `codes` with a body decoded as `B`, then mapped.
-    static func on<B: Decodable>(
+    static func on<B: RuleDecodable>(
         _ codes: ClosedRange<Int>,
         _ type: B.Type,
         _ map: @escaping @Sendable (B) throws -> Output
@@ -130,7 +137,7 @@ public extension ResponseRule {
     }
 
     /// As `header(_:equals:_:)`, with the body decoded as `B`, then mapped.
-    static func header<B: Decodable>(
+    static func header<B: RuleDecodable>(
         _ name: String,
         equals expected: String? = nil,
         _ type: B.Type,
@@ -148,7 +155,7 @@ public extension ResponseRule {
     }
 
     /// As `when(_:_:)`, with the body decoded as `B`, then mapped.
-    static func when<B: Decodable>(
+    static func when<B: RuleDecodable>(
         _ predicate: @escaping @Sendable (ResponseContext) -> Bool,
         _ type: B.Type,
         _ map: @escaping @Sendable (B) throws -> Output
@@ -157,7 +164,7 @@ public extension ResponseRule {
     }
 
     /// A 2xx JSON object whose top-level `key` holds the string `expected`; the whole body is decoded as `B`.
-    static func field<B: Decodable>(
+    static func field<B: RuleDecodable>(
         _ key: String,
         equals expected: String,
         _ type: B.Type,
@@ -181,7 +188,7 @@ public extension ResponseRule {
 
 public extension ResponseRule {
     /// A 2xx body that is a JSON object holding `key`; the value under it is decoded as `B`, then mapped.
-    static func key<B: Decodable>(
+    static func key<B: RuleDecodable>(
         _ key: String,
         _ type: B.Type,
         _ map: @escaping @Sendable (B) throws -> Output
@@ -200,7 +207,7 @@ public extension ResponseRule {
     }
 
     /// Any 2xx body decoded as `B`, then mapped.
-    static func otherwise<B: Decodable>(_ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+    static func otherwise<B: RuleDecodable>(_ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
         Self(
             matches: { (200..<300).contains($0.statusCode) },
             make: { try map($0.decode(B.self)) },
@@ -209,7 +216,7 @@ public extension ResponseRule {
     }
 }
 
-public extension ResponseRule where Output: Decodable {
+public extension ResponseRule where Output: RuleDecodable {
     /// Any 2xx body decoded as the output itself; an optional output is nil for an empty body.
     static func otherwise() -> Self {
         otherwise(Output.self) { $0 }
