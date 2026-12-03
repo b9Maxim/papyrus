@@ -14,11 +14,19 @@ extension PapyrusError: HTTPStatusError {
 
 // MARK: Rules
 
-/// What a rule sees of a response. A status that arrived as an error has no body.
+/// What a rule sees of a response. A status that arrived as an error has no body and no headers.
 public struct ResponseContext {
     public let statusCode: Int
+    public let headers: [String: String]
     public let body: Data?
     let decoder: any HTTPBodyDecoder
+
+    /// The value of the header `name`, matched case-insensitively.
+    public func header(_ name: String) -> String? {
+        headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    var isSuccess: Bool { (200..<300).contains(statusCode) }
 
     func decode<B: Decodable>(_ type: B.Type) throws -> B {
         guard let body, !body.isEmpty else {
@@ -43,21 +51,135 @@ public struct ResponseRule<Output>: Sendable {
     let statusOnly: Bool
 }
 
+extension ResponseRule {
+    static func value(
+        statusOnly: Bool,
+        _ matches: @escaping @Sendable (ResponseContext) -> Bool,
+        _ value: @escaping @Sendable () -> Output
+    ) -> Self {
+        Self(matches: matches, make: { _ in value() }, statusOnly: statusOnly)
+    }
+
+    static func decoded<B: Decodable>(
+        _ matches: @escaping @Sendable (ResponseContext) -> Bool,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        Self(matches: matches, make: { try map($0.decode(B.self)) }, statusOnly: false)
+    }
+}
+
+// MARK: Status codes
+
 public extension ResponseRule {
     /// `code` gives `value`, whether it arrives as a response or as an `HTTPStatusError`.
     static func on(_ code: Int, _ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
-        Self(matches: { $0.statusCode == code }, make: { _ in value() }, statusOnly: true)
+        .value(statusOnly: true, { $0.statusCode == code }, value)
     }
 
     /// `code` with a body decoded as `B`, then mapped.
+    static func on<B: Decodable>(_ code: Int, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+        .decoded({ $0.statusCode == code }, map)
+    }
+
+    /// Any of `codes` gives `value`, whether it arrives as a response or as an `HTTPStatusError`.
+    static func on(_ codes: [Int], _ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
+        .value(statusOnly: true, { codes.contains($0.statusCode) }, value)
+    }
+
+    /// Any of `codes` with a body decoded as `B`, then mapped.
+    static func on<B: Decodable>(_ codes: [Int], _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+        .decoded({ codes.contains($0.statusCode) }, map)
+    }
+
+    /// A code in `codes` gives `value`, whether it arrives as a response or as an `HTTPStatusError`.
+    static func on(_ codes: Range<Int>, _ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
+        .value(statusOnly: true, { codes.contains($0.statusCode) }, value)
+    }
+
+    /// A code in `codes` with a body decoded as `B`, then mapped.
+    static func on<B: Decodable>(_ codes: Range<Int>, _ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+        .decoded({ codes.contains($0.statusCode) }, map)
+    }
+
+    /// A code in `codes` gives `value`, whether it arrives as a response or as an `HTTPStatusError`.
+    static func on(_ codes: ClosedRange<Int>, _ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
+        .value(statusOnly: true, { codes.contains($0.statusCode) }, value)
+    }
+
+    /// A code in `codes` with a body decoded as `B`, then mapped.
     static func on<B: Decodable>(
-        _ code: Int,
+        _ codes: ClosedRange<Int>,
         _ type: B.Type,
         _ map: @escaping @Sendable (B) throws -> Output
     ) -> Self {
-        Self(matches: { $0.statusCode == code }, make: { try map($0.decode(B.self)) }, statusOnly: false)
+        .decoded({ codes.contains($0.statusCode) }, map)
+    }
+}
+
+// MARK: Headers, predicates, field values, empty bodies
+
+public extension ResponseRule {
+    /// The response carries the header `name` (case-insensitive), or carries it with exactly `equals`.
+    /// Matches any status that reaches the rules.
+    static func header(
+        _ name: String,
+        equals expected: String? = nil,
+        _ value: @autoclosure @escaping @Sendable () -> Output
+    ) -> Self {
+        .value(statusOnly: false, { Self.hasHeader($0, name, expected) }, value)
     }
 
+    /// As `header(_:equals:_:)`, with the body decoded as `B`, then mapped.
+    static func header<B: Decodable>(
+        _ name: String,
+        equals expected: String? = nil,
+        _ type: B.Type,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        .decoded({ Self.hasHeader($0, name, expected) }, map)
+    }
+
+    /// Any condition over status, headers and body. Never matches a status carried by an error.
+    static func when(
+        _ predicate: @escaping @Sendable (ResponseContext) -> Bool,
+        _ value: @autoclosure @escaping @Sendable () -> Output
+    ) -> Self {
+        .value(statusOnly: false, predicate, value)
+    }
+
+    /// As `when(_:_:)`, with the body decoded as `B`, then mapped.
+    static func when<B: Decodable>(
+        _ predicate: @escaping @Sendable (ResponseContext) -> Bool,
+        _ type: B.Type,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        .decoded(predicate, map)
+    }
+
+    /// A 2xx JSON object whose top-level `key` holds the string `expected`; the whole body is decoded as `B`.
+    static func field<B: Decodable>(
+        _ key: String,
+        equals expected: String,
+        _ type: B.Type,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        .decoded({ $0.isSuccess && $0.jsonObject?[key] as? String == expected }, map)
+    }
+
+    /// A 2xx with an empty or absent body gives `value`.
+    static func empty(_ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
+        .value(statusOnly: false, { $0.isSuccess && $0.body?.isEmpty ?? true }, value)
+    }
+
+    private static func hasHeader(_ context: ResponseContext, _ name: String, _ expected: String?) -> Bool {
+        guard let actual = context.header(name) else { return false }
+        return expected.map { $0 == actual } ?? true
+    }
+}
+
+// MARK: Keys and defaults
+
+public extension ResponseRule {
     /// A 2xx body that is a JSON object holding `key`; the value under it is decoded as `B`, then mapped.
     static func key<B: Decodable>(
         _ key: String,
@@ -146,13 +268,18 @@ public extension Provider {
             res = try await request(&req)
         } catch let error as any HTTPStatusError {
             guard let code = error.httpStatusCode else { throw error }
-            let context = ResponseContext(statusCode: code, body: nil, decoder: req.responseBodyDecoder)
+            let context = ResponseContext(statusCode: code, headers: [:], body: nil, decoder: req.responseBodyDecoder)
             guard let rule = rules.first(where: { $0.statusOnly && $0.matches(context) }) else { throw error }
             return try rule.make(context)
         }
         if let error = res.error { throw error }
         // Read after `request`: provider modifiers run inside it and may replace the decoder.
-        let context = ResponseContext(statusCode: res.statusCode ?? 0, body: res.body, decoder: req.responseBodyDecoder)
+        let context = ResponseContext(
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers ?? [:],
+            body: res.body,
+            decoder: req.responseBodyDecoder
+        )
         guard let rule = rules.first(where: { $0.matches(context) }) else {
             try res.validate()
             throw PapyrusError("No response rule matched status \(context.statusCode).", res.request, res)

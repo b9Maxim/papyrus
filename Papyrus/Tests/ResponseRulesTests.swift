@@ -159,10 +159,15 @@ struct RejectingDecoder: HTTPBodyDecoder {
 enum RuleFixture {
     /// A provider whose service answers `status` with `body`; an interceptor throws a status error for non-2xx,
     /// as an app's error interceptor does, or `failure` when given.
-    static func provider(_ status: Int, _ body: String?, failure: (any Error & Sendable)? = nil) -> Provider {
+    static func provider(
+        _ status: Int,
+        _ body: String?,
+        headers: [String: String] = [:],
+        failure: (any Error & Sendable)? = nil
+    ) -> Provider {
         Provider(
             baseURL: "https://example.com",
-            http: RuleService(status: status, body: body),
+            http: RuleService(status: status, body: body, headers: headers),
             interceptors: [RuleInterceptor(failure: failure)]
         )
     }
@@ -171,9 +176,10 @@ enum RuleFixture {
         _ status: Int,
         _ body: String?,
         rules: [ResponseRule<T>],
+        headers: [String: String] = [:],
         failure: (any Error & Sendable)? = nil
     ) async throws -> T {
-        let provider = provider(status, body, failure: failure)
+        let provider = provider(status, body, headers: headers, failure: failure)
         var req = provider.newBuilder(method: "GET", path: "/x")
         return try await provider.response(&req, rules: rules)
     }
@@ -182,13 +188,14 @@ enum RuleFixture {
 struct RuleService: HTTPService {
     let status: Int
     let body: String?
+    var headers: [String: String] = [:]
 
     func build(method: String, url: URL, headers: [String: String], body: Data?) -> any PapyrusRequest {
         RuleRequest(url: url, method: method, headers: headers, body: body)
     }
 
     func request(_ req: any PapyrusRequest) async -> any PapyrusResponse {
-        RuleResponse(request: req, body: body.map { Data($0.utf8) }, statusCode: status)
+        RuleResponse(request: req, body: body.map { Data($0.utf8) }, headers: headers, statusCode: status)
     }
 }
 
