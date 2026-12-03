@@ -367,6 +367,61 @@ let (user, res) = try await users.getUser()
 print("The response status code was: \(res.statusCode!)")
 ```
 
+### Response rules
+
+When the result depends on what the response carries (a status code, a header, a key or a field value in the body, an empty body), declare it with rules instead of returning `Response` and branching by hand. Rules are tried in order; the first match wins.
+
+Put rules on the endpoint with `@Responses`:
+
+```swift
+@GET("/payroll/connected")
+@Responses<Screen?>(.on(203, nil), .otherwise())
+func connectedScreen() async throws -> Screen?
+```
+
+Or on the result type with `ResponseDecodable`, so every endpoint returning it needs no attribute:
+
+```swift
+enum PaymentIntent: ResponseDecodable {
+    case created(IntentResponse), processing(id: String), nothingToPay
+
+    static let responses: [ResponseRule<Self>] = [
+        .on(202, ProcessingResponse.self) { .processing(id: $0.paymentIntentId) },
+        .on(409, .nothingToPay),
+        .otherwise(IntentResponse.self) { .created($0) },
+    ]
+}
+
+@POST("/payment-intent")
+func createPaymentIntent() async throws -> PaymentIntent
+```
+
+| Rule | Matches |
+|---|---|
+| `.on(code, value)`, `.on(code, B.self) { … }` | the status code; also `[codes]`, `400..<500`, `200...299` |
+| `.header(name, equals: value?, …)` | a header (name case-insensitive), optionally with an exact value |
+| `.key(key, B.self) { … }` | a 2xx JSON object holding `key`; decodes the value under it |
+| `.field(key, equals: "x", B.self) { … }` | a 2xx JSON object whose `key` is the string `"x"`; decodes the whole body |
+| `.empty(value)` | a 2xx with an empty body |
+| `.when({ ctx in … }, …)` | any condition over `ctx.statusCode`, `ctx.header(_:)`, `ctx.body` |
+| `.otherwise(B.self) { … }`, `.otherwise()` | any 2xx body |
+
+A rule that decodes into an optional gives `nil` for an empty body. A response no rule matches throws.
+
+Non-2xx statuses: when an interceptor turns them into errors, only the status survives. A status-only rule (`.on(code, value)` and its list and range forms) still matches if the error conforms to `HTTPStatusError` (`PapyrusError` does); other rules never see such a status, and an unmatched error is rethrown unchanged.
+
+For a body that is either a challenge under one key or the final result, use `KeyedOr`:
+
+```swift
+struct SignatureRequired: KeyedResponse {
+    static let responseKey = "signatureRequired"
+    let preparationId: String
+}
+
+@POST("/card/block")
+func blockCard() async throws -> KeyedOr<SignatureRequired, BlockResult> // .keyed(…) or .value(…)
+```
+
 ### Error Handling
 
 If any errors occur while making a request, a `PapyrusError` will be thrown. Use it to access any `Request` and `Response` associated with the error.
