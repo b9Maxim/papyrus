@@ -12,6 +12,8 @@ struct API {
         let name: String
         let parameters: [EndpointParameter]
         let responseType: String?
+        /// The `@Responses` arguments as written, pasted into the generated call.
+        let responseRules: String?
     }
 
     /// The name of the protocol defining the API.
@@ -53,6 +55,12 @@ extension API {
         }
 
         let (method, path, pathParameters) = try parseMethodAndPath(function)
+        let responseRules = function.functionAttributes
+            .first { $0.attributeName.as(IdentifierTypeSyntax.self)?.name.text == "Responses" }
+            .map { $0.labeledArguments.map(\.value).joined(separator: ", ") }
+        if responseRules != nil, [nil, "Void", "PapyrusResponse"].contains(function.returnType) {
+            throw PapyrusPluginError("@Responses needs a return type other than Void or PapyrusResponse.")
+        }
         return API.Endpoint(
             attributes: function.functionAttributes.compactMap { EndpointAttribute($0) },
             method: method,
@@ -62,7 +70,8 @@ extension API {
             parameters: try function.parameters.compactMap {
                 EndpointParameter($0, httpMethod: method, pathParameters: pathParameters)
             }.validated(),
-            responseType: function.returnType
+            responseType: function.returnType,
+            responseRules: responseRules
         )
     }
 

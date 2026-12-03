@@ -97,9 +97,7 @@ final class APIMacroTests: XCTestCase {
                 func myQuery(id userId: String) async throws -> String {
                     var req = builder(method: "GET", path: "some/path")
                     req.addQuery("userId", value: userId)
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
@@ -139,9 +137,7 @@ final class APIMacroTests: XCTestCase {
                 func myQuery(id userId: String) async throws -> String {
                     var req = builder(method: "GET", path: "some/path")
                     req.addQuery("userId", value: userId)
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
@@ -178,9 +174,7 @@ final class APIMacroTests: XCTestCase {
                 func myQuery(id userId: Field<Int>) async throws -> String {
                     var req = builder(method: "GET", path: "some/path")
                     req.addField("userId", value: userId)
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
@@ -224,9 +218,7 @@ final class APIMacroTests: XCTestCase {
                     var req = builder(method: "GET", path: "users/:userId")
                     req.addParameter("userId", value: userId)
                     req.addQuery("since", value: since)
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
@@ -271,9 +263,7 @@ final class APIMacroTests: XCTestCase {
                     var req = builder(method: "POST", path: "users/:userId")
                     req.addParameter("userId", value: userId)
                     req.addQuery("since", value: since)
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
@@ -443,14 +433,74 @@ final class APIMacroTests: XCTestCase {
 
                 public func getName() async throws -> String {
                     var req = builder(method: "GET", path: "name")
-                    let res = try await self.provider.request(&req)
-                    try res.validate()
-                    return try res.decode(String.self, using: req.responseBodyDecoder)
+                    return try await self.provider.response(&req, as: String.self)
                 }
 
                 private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
                     provider.newBuilder(method: method, path: path)
                 }
+            }
+            """
+        }
+    }
+
+    func testResponsesAttribute() {
+        assertMacro(["API": APIMacro.self]) {
+            """
+            @API
+            protocol MyService {
+                @GET("screen")
+                @Responses<Screen?>(.on(203, nil), .otherwise())
+                func screen() async throws -> Screen?
+            }
+            """
+        } expansion: {
+            """
+            protocol MyService {
+                @GET("screen")
+                @Responses<Screen?>(.on(203, nil), .otherwise())
+                func screen() async throws -> Screen?
+            }
+
+            struct MyServiceAPI: MyService {
+                private let provider: Papyrus.Provider
+
+                init(provider: Papyrus.Provider) {
+                    self.provider = provider
+                }
+
+                func screen() async throws -> Screen? {
+                    var req = builder(method: "GET", path: "screen")
+                    return try await self.provider.response(&req, rules: [.on(203, nil), .otherwise()] as [ResponseRule<Screen?>])
+                }
+
+                private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
+                    provider.newBuilder(method: method, path: path)
+                }
+            }
+            """
+        }
+    }
+
+    func testResponsesNeedsAReturnType() {
+        assertMacro(["API": APIMacro.self]) {
+            """
+            @API
+            protocol MyService {
+                @POST("ping")
+                @Responses<Int>(.on(204, 0))
+                func ping() async throws
+            }
+            """
+        } diagnostics: {
+            """
+            @API
+            ┬───
+            ╰─ 🛑 @Responses needs a return type other than Void or PapyrusResponse.
+            protocol MyService {
+                @POST("ping")
+                @Responses<Int>(.on(204, 0))
+                func ping() async throws
             }
             """
         }
