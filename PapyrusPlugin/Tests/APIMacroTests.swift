@@ -482,6 +482,50 @@ final class APIMacroTests: XCTestCase {
         }
     }
 
+    func testResponsesArgumentsDropComments() {
+        assertMacro(["API": APIMacro.self]) {
+            """
+            @API
+            protocol MyService {
+                @GET("screen")
+                @Responses<Screen?>(
+                    .on(203, nil), // no screen
+                    .otherwise() // the screen
+                )
+                func screen() async throws -> Screen?
+            }
+            """
+        } expansion: {
+            """
+            protocol MyService {
+                @GET("screen")
+                @Responses<Screen?>(
+                    .on(203, nil), // no screen
+                    .otherwise() // the screen
+                )
+                func screen() async throws -> Screen?
+            }
+
+            struct MyServiceAPI: MyService {
+                private let provider: Papyrus.Provider
+
+                init(provider: Papyrus.Provider) {
+                    self.provider = provider
+                }
+
+                func screen() async throws -> Screen? {
+                    var req = builder(method: "GET", path: "screen")
+                    return try await self.provider.response(&req, rules: [.on(203, nil), .otherwise()] as [ResponseRule<Screen?>])
+                }
+
+                private func builder(method: String, path: String) -> Papyrus.RequestBuilder {
+                    provider.newBuilder(method: method, path: path)
+                }
+            }
+            """
+        }
+    }
+
     func testResponsesNeedsAReturnType() {
         assertMacro(["API": APIMacro.self]) {
             """

@@ -4,7 +4,7 @@ extension ProtocolDeclSyntax {
     var protocolName: String {
         name.text
     }
-    
+
     var access: String? {
         modifiers.first?.trimmedDescription
     }
@@ -89,7 +89,7 @@ extension AttributeSyntax {
         }
 
         return list.map {
-            ($0.label?.text, $0.expression.description)
+            ($0.label?.text, $0.expression.trimmedDescription)
         }
     }
 }
