@@ -37,6 +37,10 @@ public macro Coder(encoder: any HTTPBodyEncoder, decoder: any HTTPBodyDecoder) =
 
 // MARK: Function attributes
 
+/// Maps the response to the return type by `rules`, tried in order. See `ResponseRule`.
+@attached(peer)
+public macro Responses<T>(_ rules: ResponseRule<T>...) = #externalMacro(module: "PapyrusPlugin", type: "DecoratorMacro")
+
 @attached(peer)
 public macro HTTP(_ path: String, method: String) = #externalMacro(module: "PapyrusPlugin", type: "DecoratorMacro")
 

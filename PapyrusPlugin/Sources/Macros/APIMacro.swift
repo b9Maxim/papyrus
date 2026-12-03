@@ -41,7 +41,7 @@ extension API {
                     "provider.newBuilder(method: method, path: path)"
                 } else {
                     "var req = provider.newBuilder(method: method, path: path)"
-                    
+
                     for modifier in attributes {
                         modifier.builderStatement()
                     }
@@ -58,7 +58,7 @@ extension API {
 extension API.Endpoint {
     func liveFunction() -> Declaration {
         Declaration("func \(name)\(functionSignature)") {
-            
+
             // 0. create a request builder
 
             "var req = builder(method: \(method.inQuotes), path: \(path.inQuotes))"
@@ -83,9 +83,11 @@ extension API.Endpoint {
             case "PapyrusResponse":
                 "return try await self.provider.request(&req)"
             case .some(let type):
-                "let res = try await self.provider.request(&req)"
-                "try res.validate()"
-                "return try res.decode(\(type).self, using: req.responseBodyDecoder)"
+                if let responseRules {
+                    "return try await self.provider.response(&req, rules: [\(responseRules)] as [ResponseRule<\(type)>])"
+                } else {
+                    "return try await self.provider.response(&req, as: \(type).self)"
+                }
             }
         }
     }
