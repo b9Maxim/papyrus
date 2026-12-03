@@ -63,7 +63,25 @@ final class ResponseRulesTests: XCTestCase {
         XCTAssertEqual(result, [1])
     }
 
+    func testKeyKeepsNumberDigits() async throws {
+        let rules: [ResponseRule<Decimal>] = [.key("signatureRequired", Amount.self) { $0.amount }]
+        let result = try await RuleFixture.respond(202, #"{"signatureRequired":{"amount":19.99}}"#, rules: rules)
+        XCTAssertEqual(result, Decimal(string: "19.99"))
+    }
+
     // MARK: Empty bodies
+
+    func testEmptyBodyGoesThroughModifierDecoder() async {
+        let provider = RuleFixture.provider(200, "")
+            .modifyRequests { $0.responseBodyDecoder = RejectingDecoder() }
+        var req = provider.newBuilder(method: "GET", path: "/x")
+        do {
+            _ = try await provider.response(&req, rules: [ResponseRule<Screen>.otherwise()])
+            XCTFail("expected a throw")
+        } catch {
+            XCTAssertTrue(error is RejectingDecoder.Rejected, "\(error)")
+        }
+    }
 
     func testOptionalOutputEmptyBodyIsNil() async throws {
         let rules: [ResponseRule<Screen?>] = [.otherwise()]
@@ -118,6 +136,22 @@ final class ResponseRulesTests: XCTestCase {
         let result = try await provider.response(&req, as: IntentResult.self)
         XCTAssertEqual(result, .processing("p1"))
     }
+
+    func testDecodableResponseDecodableUsesTypeRules() async throws {
+        let provider = RuleFixture.provider(202, #""created""#)
+        var req = provider.newBuilder(method: "POST", path: "/x")
+        let result = try await provider.response(&req, as: Phase.self)
+        XCTAssertEqual(result, .pending)
+    }
+}
+
+struct Amount: Decodable, Sendable { let amount: Decimal }
+
+/// Decodable as well as rule-described: the rules win.
+enum Phase: String, Decodable, ResponseDecodable, Equatable {
+    case created, pending
+
+    static var responses: [ResponseRule<Phase>] { [.on(202, .pending), .otherwise()] }
 }
 
 // MARK: - Fixtures shared by the response-rule tests

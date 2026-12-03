@@ -36,12 +36,19 @@ public struct ResponseContext {
     var isSuccess: Bool { (200..<300).contains(statusCode) }
 
     func decode<B: Decodable>(_ type: B.Type) throws -> B {
-        guard let body, !body.isEmpty else {
-            // An optional keeps Papyrus' own rule: an empty body is nil.
-            if let absent = (B.self as? any AbsentDecodable.Type)?.absent as? B { return absent }
-            throw PapyrusError("A response rule expected a body for status \(statusCode); the body was empty.")
+        // An optional keeps Papyrus' own rule: an empty body is nil.
+        if body?.isEmpty ?? true, let absent = (B.self as? any AbsentDecodable.Type)?.absent as? B {
+            return absent
         }
-        return try decoder.decode(type, from: body)
+        // Any other empty body still goes to the decoder, so a provider's error mapping applies.
+        return try decoder.decode(type, from: body ?? Data())
+    }
+
+    /// The value under the top-level `key`, decoded from the original bytes so numbers keep their digits.
+    func decode<B: Decodable>(_ type: B.Type, at key: String) throws -> B {
+        try KeyedValueKey.$key.withValue(key) {
+            try decoder.decode(KeyedValue<B>.self, from: body ?? Data()).value
+        }
     }
 
     /// The top-level JSON object of the body, nil when the body is not one.
@@ -197,11 +204,7 @@ public extension ResponseRule {
             matches: { ctx in
                 (200..<300).contains(ctx.statusCode) && ctx.jsonObject?[key] != nil
             },
-            make: { ctx in
-                let value = ctx.jsonObject?[key] ?? NSNull()
-                let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
-                return try map(ctx.decoder.decode(B.self, from: data))
-            },
+            make: { try map($0.decode(B.self, at: key)) },
             statusOnly: false
         )
     }
@@ -226,6 +229,28 @@ public extension ResponseRule where Output: RuleDecodable {
 /// A result type that declares how a response becomes it. An endpoint returning it needs no `@Responses`.
 public protocol ResponseDecodable {
     static var responses: [ResponseRule<Self>] { get }
+}
+
+/// Decodes one top-level key of an object. The key rides in a task local: `Decodable` takes no arguments.
+struct KeyedValue<B: Decodable>: Decodable {
+    let value: B
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: AnyCodingKey.self)
+        value = try container.decode(B.self, forKey: AnyCodingKey(KeyedValueKey.key))
+    }
+}
+
+enum KeyedValueKey {
+    @TaskLocal static var key = ""
+}
+
+struct AnyCodingKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(_ string: String) { stringValue = string }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
 }
 
 protocol AbsentDecodable {
@@ -263,6 +288,11 @@ public extension Provider {
     }
 
     func response<T: ResponseDecodable>(_ req: inout RequestBuilder, as type: T.Type) async throws -> T {
+        try await response(&req, rules: T.responses)
+    }
+
+    /// A type that is both decodable and rule-described follows its rules.
+    func response<T: Decodable & ResponseDecodable>(_ req: inout RequestBuilder, as type: T.Type) async throws -> T {
         try await response(&req, rules: T.responses)
     }
 
