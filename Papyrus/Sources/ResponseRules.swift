@@ -1,0 +1,162 @@
+import Foundation
+
+// MARK: Status errors
+
+/// An error that knows the HTTP status it came from. A status-only rule can turn
+/// such an error into a result, for statuses an interceptor already turned into errors.
+public protocol HTTPStatusError: Error {
+    var httpStatusCode: Int? { get }
+}
+
+extension PapyrusError: HTTPStatusError {
+    public var httpStatusCode: Int? { response?.statusCode }
+}
+
+// MARK: Rules
+
+/// What a rule sees of a response. A status that arrived as an error has no body.
+public struct ResponseContext {
+    public let statusCode: Int
+    public let body: Data?
+    let decoder: any HTTPBodyDecoder
+
+    func decode<B: Decodable>(_ type: B.Type) throws -> B {
+        guard let body, !body.isEmpty else {
+            // An optional keeps Papyrus' own rule: an empty body is nil.
+            if let absent = (B.self as? any AbsentDecodable.Type)?.absent as? B { return absent }
+            throw PapyrusError("A response rule expected a body for status \(statusCode); the body was empty.")
+        }
+        return try decoder.decode(type, from: body)
+    }
+
+    /// The top-level JSON object of the body, nil when the body is not one.
+    var jsonObject: [String: Any]? {
+        body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+}
+
+/// One way a response becomes an `Output`. Rules are tried in order; the first match wins.
+public struct ResponseRule<Output>: Sendable {
+    let matches: @Sendable (ResponseContext) -> Bool
+    let make: @Sendable (ResponseContext) throws -> Output
+    /// True when the rule needs only the status, so it may also match a status carried by an error.
+    let statusOnly: Bool
+}
+
+public extension ResponseRule {
+    /// `code` gives `value`, whether it arrives as a response or as an `HTTPStatusError`.
+    static func on(_ code: Int, _ value: @autoclosure @escaping @Sendable () -> Output) -> Self {
+        Self(matches: { $0.statusCode == code }, make: { _ in value() }, statusOnly: true)
+    }
+
+    /// `code` with a body decoded as `B`, then mapped.
+    static func on<B: Decodable>(
+        _ code: Int,
+        _ type: B.Type,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        Self(matches: { $0.statusCode == code }, make: { try map($0.decode(B.self)) }, statusOnly: false)
+    }
+
+    /// A 2xx body that is a JSON object holding `key`; the value under it is decoded as `B`, then mapped.
+    static func key<B: Decodable>(
+        _ key: String,
+        _ type: B.Type,
+        _ map: @escaping @Sendable (B) throws -> Output
+    ) -> Self {
+        Self(
+            matches: { ctx in
+                (200..<300).contains(ctx.statusCode) && ctx.jsonObject?[key] != nil
+            },
+            make: { ctx in
+                let value = ctx.jsonObject?[key] ?? NSNull()
+                let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+                return try map(ctx.decoder.decode(B.self, from: data))
+            },
+            statusOnly: false
+        )
+    }
+
+    /// Any 2xx body decoded as `B`, then mapped.
+    static func otherwise<B: Decodable>(_ type: B.Type, _ map: @escaping @Sendable (B) throws -> Output) -> Self {
+        Self(
+            matches: { (200..<300).contains($0.statusCode) },
+            make: { try map($0.decode(B.self)) },
+            statusOnly: false
+        )
+    }
+}
+
+public extension ResponseRule where Output: Decodable {
+    /// Any 2xx body decoded as the output itself; an optional output is nil for an empty body.
+    static func otherwise() -> Self {
+        otherwise(Output.self) { $0 }
+    }
+}
+
+/// A result type that declares how a response becomes it. An endpoint returning it needs no `@Responses`.
+public protocol ResponseDecodable {
+    static var responses: [ResponseRule<Self>] { get }
+}
+
+protocol AbsentDecodable {
+    static var absent: Self { get }
+}
+
+extension Optional: AbsentDecodable {
+    static var absent: Self { nil }
+}
+
+// MARK: Provider
+
+public extension Provider {
+    /// A raw body, as `PapyrusResponse.decode(Data.self, using:)`.
+    func response(_ req: inout RequestBuilder, as type: Data.Type) async throws -> Data {
+        try await request(&req).decode(Data.self, using: req.responseBodyDecoder)
+    }
+
+    /// A raw body or nil, as `PapyrusResponse.decode(Data?.self, using:)`.
+    func response(_ req: inout RequestBuilder, as type: Data?.Type) async throws -> Data? {
+        try await request(&req).decode(Data?.self, using: req.responseBodyDecoder)
+    }
+
+    func response<T: Decodable>(_ req: inout RequestBuilder, as type: T.Type) async throws -> T {
+        let res = try await request(&req)
+        try res.validate()
+        return try res.decode(T.self, using: req.responseBodyDecoder)
+    }
+
+    /// Keeps the optional overload of `decode`: an empty body is nil.
+    func response<T: Decodable>(_ req: inout RequestBuilder, as type: T?.Type) async throws -> T? {
+        let res = try await request(&req)
+        try res.validate()
+        return try res.decode(T?.self, using: req.responseBodyDecoder)
+    }
+
+    func response<T: ResponseDecodable>(_ req: inout RequestBuilder, as type: T.Type) async throws -> T {
+        try await response(&req, rules: T.responses)
+    }
+
+    /// Runs the request and returns the first matching rule's output.
+    /// A thrown `HTTPStatusError` is matched against status-only rules and rethrown when none matches.
+    /// A response no rule matches throws: through `validate()` for a non-2xx status, else a `PapyrusError`.
+    func response<T>(_ req: inout RequestBuilder, rules: [ResponseRule<T>]) async throws -> T {
+        let res: any PapyrusResponse
+        do {
+            res = try await request(&req)
+        } catch let error as any HTTPStatusError {
+            guard let code = error.httpStatusCode else { throw error }
+            let context = ResponseContext(statusCode: code, body: nil, decoder: req.responseBodyDecoder)
+            guard let rule = rules.first(where: { $0.statusOnly && $0.matches(context) }) else { throw error }
+            return try rule.make(context)
+        }
+        if let error = res.error { throw error }
+        // Read after `request`: provider modifiers run inside it and may replace the decoder.
+        let context = ResponseContext(statusCode: res.statusCode ?? 0, body: res.body, decoder: req.responseBodyDecoder)
+        guard let rule = rules.first(where: { $0.matches(context) }) else {
+            try res.validate()
+            throw PapyrusError("No response rule matched status \(context.statusCode).", res.request, res)
+        }
+        return try rule.make(context)
+    }
+}
